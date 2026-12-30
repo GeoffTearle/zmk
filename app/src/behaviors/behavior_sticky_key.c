@@ -261,6 +261,10 @@ static int sticky_key_keycode_state_changed_listener(const zmk_event_t *eh);
 ZMK_LISTENER(behavior_sticky_key, sticky_key_keycode_state_changed_listener);
 ZMK_SUBSCRIPTION(behavior_sticky_key, zmk_keycode_state_changed);
 
+// uConsole fork: set while the key-down of an Esc that cleared a sticky key is
+// being swallowed, so the matching key-up is swallowed too.
+static bool esc_swallowed;
+
 static int sticky_key_keycode_state_changed_listener(const zmk_event_t *eh) {
     struct zmk_keycode_state_changed *ev = as_zmk_keycode_state_changed(eh);
     if (ev == NULL) {
@@ -273,6 +277,17 @@ static int sticky_key_keycode_state_changed_listener(const zmk_event_t *eh) {
     // reraising the event frees it, so make a copy of any event data we might
     // need after it's been freed.
     const struct zmk_keycode_state_changed ev_copy = *ev;
+
+    // Swallow the key-up that pairs with a swallowed Esc key-down, so the host
+    // never gets a release for a key it never saw pressed. Nothing else in the
+    // loop acts on an Esc key-up.
+    if (!ev_copy.state && esc_swallowed && ev_copy.usage_page == HID_USAGE_KEY &&
+        ev_copy.keycode == HID_USAGE_KEY_KEYBOARD_ESCAPE) {
+        esc_swallowed = false;
+        return ZMK_EV_EVENT_CAPTURED;
+    }
+
+    bool esc_cleared = false;
 
     for (int i = 0; i < ZMK_BHV_STICKY_KEY_MAX_HELD; i++) {
         struct active_sticky_key *sticky_key = &active_sticky_keys[i];
@@ -300,11 +315,19 @@ static int sticky_key_keycode_state_changed_listener(const zmk_event_t *eh) {
             if (ev_copy.usage_page == HID_USAGE_KEY &&
                 ev_copy.keycode == HID_USAGE_KEY_KEYBOARD_ESCAPE) {
                 // Esc cancels every armed or locked sticky key and is itself
-                // sent on unmodified. One held down by hand is left alone.
+                // swallowed, as keyd's esc = clear() in its oneshot layers is.
+                // An Esc that clears nothing is sent as usual, and one held
+                // down by hand is left alone.
                 if (sticky_key->timer_started || sticky_key->locked) {
                     stop_timer(sticky_key);
                     sticky_key->release_at = 0;
                     release_sticky_key_behavior(sticky_key, ev_copy.timestamp);
+                    esc_cleared = true;
+                } else {
+                    // Held by hand: mark it as used by this key so its own
+                    // release lets go of the modifier, as for any other key.
+                    sticky_key->modified_key_usage_page = ev_copy.usage_page;
+                    sticky_key->modified_key_keycode = ev_copy.keycode;
                 }
                 continue;
             }
@@ -343,6 +366,10 @@ static int sticky_key_keycode_state_changed_listener(const zmk_event_t *eh) {
                 release_sticky_key_behavior(sticky_key, ev_copy.timestamp);
             }
         }
+    }
+    if (esc_cleared) {
+        esc_swallowed = true;
+        return ZMK_EV_EVENT_CAPTURED;
     }
     if (event_reraised) {
         return ZMK_EV_EVENT_CAPTURED;
