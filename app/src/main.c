@@ -18,6 +18,7 @@ LOG_MODULE_REGISTER(zmk, CONFIG_ZMK_LOG_LEVEL);
 #include <drivers/ext_power.h>
 
 #include <zmk/hid.h>
+#include <zmk/endpoints.h>
 #include <dt-bindings/zmk/mouse.h>
 #include <zmk/hid_indicators.h>
 #include <zmk/indicator_capslock.h>
