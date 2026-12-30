@@ -38,6 +38,10 @@ struct behavior_sticky_key_config {
     // uConsole fork: tapping an armed sticky key again disarms it, instead of
     // arming it afresh.
     bool cancel_on_retap;
+    // uConsole fork: tapping an armed sticky key again locks it instead, in the
+    // keyd style - it stops timing out, is not used up by the next key, and
+    // holds until Esc or another tap. Takes precedence over cancel-on-retap.
+    bool lock_on_retap;
     // uConsole fork: a mouse click or a trackpad scroll uses up an armed
     // sticky key, as a key press does (see zmk_sticky_key_release_armed_soon).
     bool release_on_mouse;
@@ -57,6 +61,9 @@ struct active_sticky_key {
     // usage page and keycode for the key that is being modified by this sticky key
     uint8_t modified_key_usage_page;
     uint32_t modified_key_keycode;
+    // Locked by a second tap: held down until Esc or another tap, so it
+    // survives the timeout, the next key and mouse use.
+    bool locked;
 };
 
 struct active_sticky_key active_sticky_keys[ZMK_BHV_STICKY_KEY_MAX_HELD] = {};
@@ -102,6 +109,7 @@ static struct active_sticky_key *store_sticky_key(uint32_t position, uint32_t pa
         sticky_key->timer_started = false;
         sticky_key->modified_key_usage_page = 0;
         sticky_key->modified_key_keycode = 0;
+        sticky_key->locked = false;
         return sticky_key;
     }
     return NULL;
@@ -166,11 +174,27 @@ static int on_sticky_key_binding_pressed(struct zmk_behavior_binding *binding,
     struct active_sticky_key *sticky_key;
     sticky_key = find_sticky_key(event.position);
     if (sticky_key != NULL) {
-        // Armed (tapped and waiting) and not yet used: with cancel-on-retap,
-        // this tap disarms it and arms nothing new.
+        // Armed (tapped and waiting) and not yet used.
         const bool armed = sticky_key->timer_started && sticky_key->modified_key_usage_page == 0 &&
                            sticky_key->modified_key_keycode == 0;
         stop_timer(sticky_key);
+        if (sticky_key->locked) {
+            // Another tap unlocks it; the release that follows is expected.
+            release_sticky_key_behavior(sticky_key, event.timestamp);
+            note_retap_cancelled(event.position);
+            return ZMK_BEHAVIOR_OPAQUE;
+        }
+        if (armed && cfg->lock_on_retap) {
+            // Keep the modifier down and lock it. Clearing the timer state is
+            // what stops the timeout, the next key and mouse use from letting
+            // go of it later.
+            sticky_key->locked = true;
+            sticky_key->timer_started = false;
+            sticky_key->release_at = 0;
+            LOG_DBG("%d sticky_key locked by a second tap", event.position);
+            note_retap_cancelled(event.position);
+            return ZMK_BEHAVIOR_OPAQUE;
+        }
         release_sticky_key_behavior(sticky_key, event.timestamp);
         if (armed && cfg->cancel_on_retap) {
             LOG_DBG("%d sticky_key cancelled by a second tap", event.position);
@@ -198,6 +222,12 @@ static int on_sticky_key_binding_released(struct zmk_behavior_binding *binding,
     struct active_sticky_key *sticky_key = find_sticky_key(event.position);
     if (sticky_key == NULL) {
         LOG_ERR("ACTIVE STICKY KEY CLEARED TOO EARLY");
+        return ZMK_BEHAVIOR_OPAQUE;
+    }
+
+    if (sticky_key->locked) {
+        // A locked key ignores its own release: it must not start a timer
+        // that would later let go of it.
         return ZMK_BEHAVIOR_OPAQUE;
     }
 
@@ -263,6 +293,21 @@ static int sticky_key_keycode_state_changed_listener(const zmk_event_t *eh) {
         }
 
         if (ev_copy.state) { // key down
+            if (ev_copy.usage_page == HID_USAGE_KEY &&
+                ev_copy.keycode == HID_USAGE_KEY_KEYBOARD_ESCAPE) {
+                // Esc cancels every armed or locked sticky key and is itself
+                // sent on unmodified. One held down by hand is left alone.
+                if (sticky_key->timer_started || sticky_key->locked) {
+                    stop_timer(sticky_key);
+                    sticky_key->release_at = 0;
+                    release_sticky_key_behavior(sticky_key, ev_copy.timestamp);
+                }
+                continue;
+            }
+            if (sticky_key->locked) {
+                // Locked: it stays down until Esc or another tap on its own key.
+                continue;
+            }
             if (sticky_key->config->ignore_modifiers &&
                 is_mod(ev_copy.usage_page, ev_copy.keycode)) {
                 // ignore modifier key press so we can stack sticky keys and combine with other
@@ -372,6 +417,7 @@ static struct behavior_sticky_key_data behavior_sticky_key_data;
         .release_after_ms = DT_INST_PROP(n, release_after_ms),                                     \
         .ignore_modifiers = DT_INST_PROP(n, ignore_modifiers),                                     \
         .quick_release = DT_INST_PROP(n, quick_release),                                           \
+        .lock_on_retap = DT_INST_PROP(n, lock_on_retap),                                           \
         .cancel_on_retap = DT_INST_PROP(n, cancel_on_retap),                                       \
         .release_on_mouse = DT_INST_PROP(n, release_on_mouse),                                     \
     };                                                                                             \

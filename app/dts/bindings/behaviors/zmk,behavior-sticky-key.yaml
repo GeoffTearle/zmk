@@ -23,6 +23,12 @@ properties:
     description: |
       Tapping the key again while it is armed and unused disarms it, instead
       of arming it afresh.
+  lock-on-retap:
+    type: boolean
+    description: |
+      Tapping the key again while it is armed and unused locks it instead: it
+      stops timing out, is not used up by the next key, and holds until Esc or
+      another tap. Takes precedence over cancel-on-retap.
   release-on-mouse:
     type: boolean
     description: |
