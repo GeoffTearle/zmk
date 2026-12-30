@@ -34,3 +34,8 @@ properties:
     description: |
       A mouse click or a trackpad scroll uses up the armed key, as a key press
       does. Without this, only key presses use it up.
+  clear-on-layer:
+    type: int
+    description: |
+      Layer that releases this sticky key when it turns on, so an armed or
+      locked one cannot outlive the keyboard lock. Unset means never.

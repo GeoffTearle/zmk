@@ -17,6 +17,7 @@
 #include <zmk/events/position_state_changed.h>
 #include <zmk/events/keycode_state_changed.h>
 #include <zmk/events/modifiers_state_changed.h>
+#include <zmk/events/layer_state_changed.h>
 #include <zmk/hid.h>
 #include <zmk/keymap.h>
 #include <zmk/sticky_key.h>
@@ -45,6 +46,9 @@ struct behavior_sticky_key_config {
     // uConsole fork: a mouse click or a trackpad scroll uses up an armed
     // sticky key, as a key press does (see zmk_sticky_key_release_armed_soon).
     bool release_on_mouse;
+    // uConsole fork: layer that releases this sticky key when it turns on, so
+    // an armed or locked one cannot outlive the keyboard lock. -1 when unset.
+    int clear_on_layer;
     struct zmk_behavior_binding behavior;
 };
 
@@ -346,6 +350,36 @@ static int sticky_key_keycode_state_changed_listener(const zmk_event_t *eh) {
     return ZMK_EV_EVENT_BUBBLE;
 }
 
+static int sticky_key_layer_state_changed_listener(const zmk_event_t *eh);
+
+ZMK_LISTENER(behavior_sticky_key_layers, sticky_key_layer_state_changed_listener);
+ZMK_SUBSCRIPTION(behavior_sticky_key_layers, zmk_layer_state_changed);
+
+// uConsole fork: the keyboard lock turns on a layer of its own, so release any
+// armed or locked sticky key on the way in - otherwise it outlives the lock and
+// is still down after unlocking. A key held down by hand is left alone: it is
+// still being held, and its own release is handled as usual.
+static int sticky_key_layer_state_changed_listener(const zmk_event_t *eh) {
+    struct zmk_layer_state_changed *ev = as_zmk_layer_state_changed(eh);
+    if (ev == NULL || !ev->state) {
+        return ZMK_EV_EVENT_BUBBLE;
+    }
+
+    for (int i = 0; i < ZMK_BHV_STICKY_KEY_MAX_HELD; i++) {
+        struct active_sticky_key *sticky_key = &active_sticky_keys[i];
+        if (sticky_key->position == ZMK_BHV_STICKY_KEY_POSITION_FREE ||
+            sticky_key->config->clear_on_layer != ev->layer) {
+            continue;
+        }
+        if (!sticky_key->timer_started && !sticky_key->locked) {
+            continue;
+        }
+        stop_timer(sticky_key);
+        release_sticky_key_behavior(sticky_key, k_uptime_get());
+    }
+    return ZMK_EV_EVENT_BUBBLE;
+}
+
 void behavior_sticky_key_timer_handler(struct k_work *item) {
     struct k_work_delayable *d_work = k_work_delayable_from_work(item);
     struct active_sticky_key *sticky_key =
@@ -419,6 +453,7 @@ static struct behavior_sticky_key_data behavior_sticky_key_data;
         .quick_release = DT_INST_PROP(n, quick_release),                                           \
         .lock_on_retap = DT_INST_PROP(n, lock_on_retap),                                           \
         .cancel_on_retap = DT_INST_PROP(n, cancel_on_retap),                                       \
+        .clear_on_layer = DT_INST_PROP_OR(n, clear_on_layer, -1),                                  \
         .release_on_mouse = DT_INST_PROP(n, release_on_mouse),                                     \
     };                                                                                             \
     BEHAVIOR_DT_INST_DEFINE(n, behavior_sticky_key_init, NULL, &behavior_sticky_key_data,          \
