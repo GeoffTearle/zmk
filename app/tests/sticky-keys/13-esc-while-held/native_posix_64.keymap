@@ -1,0 +1,43 @@
+#include <dt-bindings/zmk/keys.h>
+#include <behaviors.dtsi>
+#include <dt-bindings/zmk/kscan_mock.h>
+
+/ {
+    behaviors {
+        osm: oneshot_mod {
+            compatible = "zmk,behavior-sticky-key";
+            #binding-cells = <1>;
+            release-after-ms = <1000>;
+            bindings = <&kp>;
+            quick-release;
+            ignore-modifiers;
+            lock-on-retap;
+        };
+    };
+
+    keymap {
+        compatible = "zmk,keymap";
+
+        default_layer {
+            bindings = <
+                &osm LSHIFT  &kp A
+                &kp ESC      &kp B
+            >;
+        };
+    };
+};
+
+&kscan {
+    events = <
+        /* press and hold the sticky key */
+        ZMK_MOCK_PRESS(0,0,10)
+        /* Esc while it is held is sent, as with a normal modifier */
+        ZMK_MOCK_PRESS(1,0,10)
+        ZMK_MOCK_RELEASE(1,0,10)
+        /* releasing the held key lets go of the modifier */
+        ZMK_MOCK_RELEASE(0,0,10)
+        /* the next key is unmodified */
+        ZMK_MOCK_PRESS(0,1,10)
+        ZMK_MOCK_RELEASE(0,1,10)
+    >;
+};
